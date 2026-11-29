@@ -1,5 +1,4 @@
-// Headless sanity check of the interruption-stack logic.
-// Run: scripts/check.sh
+// Headless sanity check of the todo store. Run: scripts/check.sh
 import Foundation
 
 var failures = 0
@@ -7,69 +6,68 @@ func expect(_ cond: @autoclosure () -> Bool, _ msg: String, line: Int = #line) {
     if cond() { print("ok   \(msg)") } else { print("FAIL \(msg) (line \(line))"); failures += 1 }
 }
 
-let s = Store()
-s.capture("想到的事 A")
-s.capture("  ")  // ignored
-expect(s.inbox.map(\.title) == ["想到的事 A"], "capture goes to inbox, blank ignored")
+let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["FOCUSSTACK_DATA_DIR"]!)
+try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+let stateURL = dir.appendingPathComponent("state.json")
 
-s.capture("写周报", to: .today)
-let report = s.today.first!.id
-s.start(report)
-expect(s.currentTask?.title == "写周报", "start makes it now")
-expect(s.today.isEmpty, "running task hidden from today list")
-
-s.interrupt("回复老板邮件", note: "写到第二段")
-expect(s.currentTask?.title == "回复老板邮件", "interrupt becomes now")
-expect(s.paused.first.flatMap { s.task($0.taskID)?.title } == "写周报", "previous task paused")
-expect(s.paused.first?.note == "写到第二段", "note saved on paused frame")
-expect(s.paused.first?.since == nil, "paused frame not running")
-
-s.interrupt("同事问问题", note: "")
-expect(s.state.stack.count == 3, "stack depth 3")
-expect(s.paused.first?.note == nil, "empty note stored as nil")
-
-let r1 = s.completeCurrent()
-expect(r1.flatMap { s.task($0.taskID)?.title } == "回复老板邮件", "complete pops to previous")
-expect(s.current?.since != nil, "resumed frame is running")
-
-let r2 = s.completeCurrent()
-expect(r2.flatMap { s.task($0.taskID)?.title } == "写周报", "pops back to first task")
-expect(s.current?.note == "写到第二段", "resumed frame keeps its note")
-expect(s.doneToday.count == 2, "two done today")
-
-s.capture("修 bug", to: .today)
-let bug = s.today.first { $0.title == "修 bug" }!.id
-s.start(bug)
-expect(s.currentTask?.title == "修 bug", "switch from list")
-expect(s.today.first?.title == "写周报", "switched-out task goes to top of today")
-expect(s.state.stack.count == 1, "switch replaces top, no growth")
-
-s.interrupt("急事", note: "看 Cache.swift")
-s.resumePaused(bug)
-expect(s.currentTask?.title == "修 bug", "resumePaused brings it to top")
-s.unstack(s.paused.first!.taskID)
-expect(s.state.stack.count == 1 && s.today.contains { $0.title == "急事" }, "unstack returns to today")
-
-let r3 = s.putBackCurrent()
-expect(r3 == nil && s.current == nil && s.state.idleSince != nil, "put back last -> idle")
-expect(s.today.first?.title == "修 bug", "put back goes to top of today")
-
-s.move(s.inbox.first!.id, to: .later)
-expect(s.inbox.isEmpty && s.later.count == 1, "triage to later")
-
-// Persistence round-trip
-let reloaded = Store()
-// ISO8601 on disk keeps whole seconds, so compare dates with 1s tolerance.
-func close(_ a: Date?, _ b: Date?) -> Bool {
-    switch (a, b) { case (nil, nil): return true; case let (x?, y?): return abs(x.timeIntervalSince(y)) < 1; default: return false }
+// --- Migration from v1 (inbox/today/later + interruption stack) ---
+let v1 = """
+{
+  "idleSince": "2026-11-29T10:00:00Z",
+  "stack": [{"taskID": "00000000-0000-0000-0000-000000000002", "since": "2026-11-29T10:00:00Z"}],
+  "tasks": [
+    {"id": "00000000-0000-0000-0000-000000000001", "title": "收件箱的事", "list": "inbox", "createdAt": "2026-11-29T09:00:00Z", "spent": 0},
+    {"id": "00000000-0000-0000-0000-000000000002", "title": "今天的事", "list": "today", "createdAt": "2026-11-29T09:00:00Z", "spent": 120},
+    {"id": "00000000-0000-0000-0000-000000000003", "title": "以后的事", "list": "later", "createdAt": "2026-11-29T09:00:00Z", "spent": 0},
+    {"id": "00000000-0000-0000-0000-000000000004", "title": "做完的事", "list": "done", "createdAt": "2026-11-29T09:00:00Z", "doneAt": "2026-11-29T09:30:00Z", "spent": 0},
+    {"id": "00000000-0000-0000-0000-000000000005", "title": "删掉的事", "list": "dropped", "createdAt": "2026-11-29T09:00:00Z", "spent": 0}
+  ]
 }
-let sameTasks = reloaded.state.tasks.count == s.state.tasks.count
-    && zip(reloaded.state.tasks, s.state.tasks).allSatisfy { a, b in
-        a.id == b.id && a.title == b.title && a.list == b.list && abs(a.spent - b.spent) < 0.001
-            && close(a.createdAt, b.createdAt) && close(a.doneAt, b.doneAt)
-    }
-expect(sameTasks, "tasks persisted and reloaded")
-expect(reloaded.state.stack.map(\.taskID) == s.state.stack.map(\.taskID), "stack persisted")
+"""
+try v1.data(using: .utf8)!.write(to: stateURL)
+
+let m = Store()
+expect(m.state.version == 2, "migrated to v2")
+expect(m.others.map(\.title) == ["收件箱的事", "今天的事", "以后的事"], "inbox/today/later become open todos")
+expect(m.pinned.isEmpty, "nothing pinned after migration")
+expect(m.state.tasks.count == 5, "done/dropped kept in file")
+let backups = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("state.v1-backup") }
+expect(backups.count == 1, "v1 file backed up")
+let saved = try String(contentsOf: stateURL, encoding: .utf8)
+expect(!saved.contains("\"list\"") && !saved.contains("\"stack\""), "legacy keys dropped on save")
+
+// --- Fresh store behaviour ---
+try FileManager.default.removeItem(at: stateURL)
+let s = Store()
+s.add("A")
+s.add("   ")  // ignored
+s.add("B")
+expect(s.others.map(\.title) == ["B", "A"], "newest first, blank ignored")
+
+s.add("P", pinned: true)
+expect(s.pinned.map(\.title) == ["P"], "add pinned")
+expect(s.others.map(\.title) == ["B", "A"], "pinned excluded from others")
+
+let a = s.others.first { $0.title == "A" }!.id
+s.togglePin(a)
+expect(s.pinned.map(\.title) == ["P", "A"], "pin keeps relative order")
+s.togglePin(a)
+expect(s.others.map(\.title) == ["B", "A"], "unpin returns to others")
+
+s.rename(a, to: "  A2 ")
+s.rename(a, to: "   ")  // ignored
+expect(s.others.last?.title == "A2", "rename trims, blank ignored")
+
+s.complete(a)
+expect(!s.others.contains { $0.id == a }, "completed hidden")
+expect(s.doneTodayCount == 1, "done today counted")
+
+let b = s.others.first!.id
+s.delete(b)
+expect(s.others.isEmpty && s.openCount == 1, "deleted hidden")
+
+let reloaded = Store()
+expect(reloaded.pinned.map(\.title) == ["P"] && reloaded.doneTodayCount == 1, "persisted and reloaded")
 
 print(failures == 0 ? "\nALL PASSED" : "\n\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

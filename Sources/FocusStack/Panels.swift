@@ -97,30 +97,29 @@ func screenWithMouse() -> NSScreen? {
 
 // MARK: - Spotlight-style input panel
 
-enum InputMode {
-    case capture    // jot into inbox
-    case interrupt  // something cut in: push current, start new
-}
-
 final class InputPanelController: NSObject, NSWindowDelegate {
     private let store: Store
     private var panel: KeyPanel?
-    var onCaptured: (() -> Void)?
+    var onAdded: ((_ pinned: Bool) -> Void)?
 
     init(store: Store) {
         self.store = store
     }
 
-    func show(mode: InputMode) {
+    func show(pinned: Bool) {
         close()
         // Explicitly summoned by hotkey, so allowed over full-screen apps too.
         let p = makeFloatingPanel(overFullScreen: true)
         p.level = .modalPanel
         p.isMovableByWindowBackground = true
         let view = InputView(
-            mode: mode,
-            currentTitle: store.currentTask?.title,
-            onSubmit: { [weak self] main, note in self?.submit(mode: mode, main: main, note: note) },
+            pinned: pinned,
+            onSubmit: { [weak self] title in
+                guard let self else { return }
+                self.store.add(title, pinned: pinned)
+                self.close()
+                self.onAdded?(pinned)
+            },
             onCancel: { [weak self] in self?.close() }
         )
         let host = FirstMouseHostingView(rootView: view)
@@ -128,8 +127,8 @@ final class InputPanelController: NSObject, NSWindowDelegate {
         host.frame = NSRect(origin: .zero, size: size)
         let container = makeBlurContainer(host, cornerRadius: 14)
         container.frame = host.frame
-        p.contentView = container
         p.setContentSize(size)
+        p.contentView = container
         if let vf = screenWithMouse()?.visibleFrame {
             p.setFrameOrigin(NSPoint(x: vf.midX - size.width / 2,
                                      y: vf.maxY - vf.height * 0.22 - size.height))
@@ -149,78 +148,36 @@ final class InputPanelController: NSObject, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         close()
     }
-
-    private func submit(mode: InputMode, main: String, note: String) {
-        switch mode {
-        case .capture:
-            store.capture(main)
-            close()
-            onCaptured?()
-        case .interrupt:
-            store.interrupt(main, note: note)
-            close()
-        }
-    }
 }
 
 struct InputView: View {
-    let mode: InputMode
-    let currentTitle: String?
-    let onSubmit: (String, String) -> Void
+    let pinned: Bool
+    let onSubmit: (String) -> Void
     let onCancel: () -> Void
 
-    private enum Field { case main, note }
-    @State private var main = ""
-    @State private var note = ""
-    @FocusState private var focus: Field?
-
-    private var needsNote: Bool { mode == .interrupt && currentTitle != nil }
-
-    private var header: String {
-        switch mode {
-        case .capture: return "📥 记下来，回车就走（进收件箱）"
-        case .interrupt: return needsNote ? "⚡ 插进来的事（当前任务会先暂停压栈）" : "▶ 现在开始做"
-        }
-    }
+    @State private var title = ""
+    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(header)
+            Text(pinned ? "📌 添加并 Pin（始终显示）" : "✏️ 添加待办")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            TextField(mode == .capture ? "想到什么就写什么" : "要做的事", text: $main)
+            TextField("想到什么就写什么", text: $title)
                 .textFieldStyle(.plain)
                 .font(.system(size: 22))
-                .focused($focus, equals: .main)
+                .focused($focused)
                 .onSubmit {
-                    if needsNote { focus = .note } else { submit() }
+                    if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return }
+                    onSubmit(title)
                 }
-            if needsNote, let currentTitle {
-                Divider()
-                Text("「\(currentTitle)」做到哪了？（可以不写）")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField("比如：写到第二段，数据还没贴", text: $note)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 16))
-                    .focused($focus, equals: .note)
-                    .onSubmit(submit)
-            }
-            Text(needsNote ? "↩ 下一步 / 确认　⇥ 切换　⎋ 取消" : "↩ 确认　⎋ 取消")
+            Text("↩ 确认　⎋ 取消")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
         .padding(18)
         .frame(width: 520, alignment: .leading)
         .onExitCommand(perform: onCancel)
-        .onAppear { DispatchQueue.main.async { focus = .main } }
-    }
-
-    private func submit() {
-        guard !main.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            focus = .main
-            return
-        }
-        onSubmit(main, note)
+        .onAppear { DispatchQueue.main.async { focused = true } }
     }
 }

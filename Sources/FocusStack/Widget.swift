@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import Combine
 
 struct Banner: Equatable {
     let id = UUID()
@@ -34,7 +33,7 @@ final class WidgetController {
     private static let positionKey = "widgetPosition"
     private static let margin: CGFloat = 12
 
-    init(store: Store, model: WidgetModel, actions: DetailActions) {
+    init(store: Store, model: WidgetModel, actions: WidgetActions) {
         panel = makeFloatingPanel(overFullScreen: false)
         let hostingView = FirstMouseHostingView(rootView: AnyView(EmptyView()))
         host = hostingView
@@ -66,6 +65,14 @@ final class WidgetController {
 
     func show() {
         panel.orderFrontRegardless()
+    }
+
+    /// Debug helper: render the widget's own window content to a PNG.
+    func snapshot(to url: URL) {
+        guard let view = panel.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
     }
 
     // MARK: Positioning
@@ -156,93 +163,3 @@ private extension NSRect {
     var area: CGFloat { isNull ? 0 : width * height }
 }
 
-// MARK: - SwiftUI
-
-struct WidgetView: View {
-    @ObservedObject var store: Store
-    @ObservedObject var model: WidgetModel
-    let actions: DetailActions
-    let onDrag: (_ ended: Bool) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            pill
-            if let b = model.banner {
-                Divider()
-                bannerView(b)
-            }
-            if model.expanded {
-                Divider()
-                DetailView(store: store, actions: actions)
-            }
-        }
-        .frame(width: model.expanded ? 380 : nil)
-        .fixedSize()
-    }
-
-    private var pill: some View {
-        HStack(spacing: 8) {
-            if let f = store.current, let t = store.task(f.taskID) {
-                Image(systemName: "play.fill")
-                    .font(.caption)
-                    .foregroundStyle(Color.accentColor)
-                Text(t.title)
-                    .lineLimit(1)
-                    .frame(maxWidth: model.expanded ? .infinity : 220, alignment: .leading)
-                TimelineView(.periodic(from: .now, by: 20)) { ctx in
-                    Text(formatDuration(store.elapsed(f, at: ctx.date)))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-                let depth = store.state.stack.count - 1
-                if depth > 0 {
-                    Text("⏸\(depth)").foregroundStyle(.secondary)
-                }
-                Button(action: actions.complete) {
-                    Image(systemName: "checkmark.circle")
-                }
-                .buttonStyle(.borderless)
-                .help("完成当前（⌥⇧↩）")
-            } else {
-                Image(systemName: "circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("选一件开始").foregroundStyle(.secondary)
-                let n = store.inbox.count
-                if n > 0 { Text("📥\(n)") }
-            }
-            if model.expanded { Spacer(minLength: 0) }
-            Image(systemName: model.expanded ? "chevron.up" : "chevron.down")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-        }
-        .font(.system(size: 13))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .contentShape(Rectangle())
-        .onTapGesture { model.expanded.toggle() }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 3)
-                .onChanged { _ in onDrag(false) }
-                .onEnded { _ in onDrag(true) }
-        )
-        .help("点击展开 / 收起，拖动可移动位置")
-    }
-
-    private func bannerView(_ b: Banner) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(b.title).font(.headline)
-            if let d = b.detail {
-                Text(d)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(12)
-        .frame(width: model.expanded ? nil : 300, alignment: .leading)
-        .frame(maxWidth: model.expanded ? .infinity : nil, alignment: .leading)
-        .contentShape(Rectangle())
-        .onTapGesture { model.banner = nil }
-    }
-}
