@@ -121,6 +121,11 @@ final class WidgetController {
         let frame = clamped(NSRect(x: x, y: old.maxY - size.height, width: size.width, height: size.height))
         panel.setFrame(frame, display: true)
         panel.invalidateShadow()
+        if ProcessInfo.processInfo.environment["FOCUSSTACK_DEBUG"] == "1" {
+            DispatchQueue.main.async { [self] in
+                NSLog("FS window=\(panel.frame.size) container=\(panel.contentView?.frame ?? .zero) host=\(host.frame)")
+            }
+        }
     }
 
     private func handleDrag(ended: Bool) {

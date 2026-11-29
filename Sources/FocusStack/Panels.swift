@@ -51,15 +51,29 @@ func makeFloatingPanel(overFullScreen: Bool) -> KeyPanel {
     return p
 }
 
+/// Blur view that always pins its subviews to its bounds.
+/// (Autoresizing masks drift when the panel starts at zero size, so lay out explicitly.)
+final class FillEffectView: NSVisualEffectView {
+    override func layout() {
+        super.layout()
+        for v in subviews where v.frame != bounds { v.frame = bounds }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        for v in subviews where v.frame != bounds { v.frame = bounds }
+    }
+}
+
 /// Blurred rounded background hosting `view`, sized to fill the panel.
 func makeBlurContainer(_ view: NSView, cornerRadius: CGFloat = 12) -> NSVisualEffectView {
-    let effect = NSVisualEffectView()
+    let effect = FillEffectView()
     effect.material = .popover
     effect.blendingMode = .behindWindow
     effect.state = .active
     effect.maskImage = roundedMask(radius: cornerRadius)
     view.translatesAutoresizingMaskIntoConstraints = true
-    view.autoresizingMask = [.width, .height]
+    view.autoresizingMask = []
     effect.addSubview(view)
     return effect
 }
