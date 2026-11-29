@@ -4,6 +4,35 @@ import SwiftUI
 /// Borderless panels can't become key by default; we need key for text input.
 final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+
+    /// The app has no main menu (no Edit menu), so standard editing shortcuts would
+    /// go nowhere. Route them to the first responder (the text field's editor) directly.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, let action = Self.editingAction(for: event),
+           NSApp.sendAction(action, to: nil, from: self) {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    static func editingAction(for event: NSEvent) -> Selector? {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if flags == .command {
+            switch key {
+            case "a": return #selector(NSText.selectAll(_:))
+            case "c": return #selector(NSText.copy(_:))
+            case "v": return #selector(NSText.paste(_:))
+            case "x": return #selector(NSText.cut(_:))
+            case "z": return Selector(("undo:"))
+            default: return nil
+            }
+        }
+        if flags == [.command, .shift], key == "z" {
+            return Selector(("redo:"))
+        }
+        return nil
+    }
 }
 
 /// Lets clicks on an inactive (non-activating) panel hit SwiftUI controls immediately.

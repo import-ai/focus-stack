@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
-# Compile Store.swift together with the check script and run it against a temp data dir.
+# 1) Store logic against a temp data dir. 2) Editing shortcuts in KeyPanel.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-cp Sources/FocusStack/Store.swift "$tmp/Store.swift"
-cp scripts/store-check.swift "$tmp/main.swift"
-swiftc -o "$tmp/check" "$tmp/Store.swift" "$tmp/main.swift"
-FOCUSSTACK_DATA_DIR="$tmp/data" "$tmp/check"
+
+mkdir -p "$tmp/store" "$tmp/keys"
+cp Sources/FocusStack/Store.swift "$tmp/store/Store.swift"
+cp scripts/store-check.swift "$tmp/store/main.swift"
+swiftc -o "$tmp/store-check" "$tmp/store/Store.swift" "$tmp/store/main.swift"
+FOCUSSTACK_DATA_DIR="$tmp/data" "$tmp/store-check"
+
+echo
+cp Sources/FocusStack/Store.swift Sources/FocusStack/Panels.swift "$tmp/keys/"
+cp scripts/keys-check.swift "$tmp/keys/main.swift"
+swiftc -o "$tmp/keys-check" "$tmp/keys/Store.swift" "$tmp/keys/Panels.swift" "$tmp/keys/main.swift"
+FOCUSSTACK_DATA_DIR="$tmp/data-keys" "$tmp/keys-check"
