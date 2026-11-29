@@ -1,17 +1,41 @@
 import AppKit
 import SwiftUI
 
-enum InputMode {
-    case capture    // jot into inbox
-    case interrupt  // something cut in: push current, start new
-}
-
 /// Borderless panels can't become key by default; we need key for text input.
 final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
-private func makeFloatingPanel() -> KeyPanel {
+/// Lets clicks on an inactive (non-activating) panel hit SwiftUI controls immediately.
+final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+    /// Called (async, on main) whenever SwiftUI's ideal size may have changed.
+    var onIntrinsicSizeChange: ((CGSize) -> Void)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func invalidateIntrinsicContentSize() {
+        super.invalidateIntrinsicContentSize()
+        reportSize(reason: "invalidate")
+    }
+
+    override func layout() {
+        super.layout()
+        reportSize(reason: "layout")
+    }
+
+    func reportSize(reason _: String) {
+        guard onIntrinsicSizeChange != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let size = self.fittingSize
+            self.onIntrinsicSizeChange?(size)
+        }
+    }
+}
+
+/// Floating, non-activating panel that sits above normal app windows.
+/// `overFullScreen: false` keeps it out of full-screen spaces.
+func makeFloatingPanel(overFullScreen: Bool) -> KeyPanel {
     let p = KeyPanel(contentRect: .zero,
                      styleMask: [.borderless, .nonactivatingPanel],
                      backing: .buffered, defer: false)
@@ -21,16 +45,48 @@ private func makeFloatingPanel() -> KeyPanel {
     p.isOpaque = false
     p.hasShadow = true
     p.hidesOnDeactivate = false
-    p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    p.collectionBehavior = overFullScreen
+        ? [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        : [.canJoinAllSpaces, .ignoresCycle]
     return p
 }
 
-private func screenWithMouse() -> NSScreen? {
+/// Blurred rounded background hosting `view`, sized to fill the panel.
+func makeBlurContainer(_ view: NSView, cornerRadius: CGFloat = 12) -> NSVisualEffectView {
+    let effect = NSVisualEffectView()
+    effect.material = .popover
+    effect.blendingMode = .behindWindow
+    effect.state = .active
+    effect.maskImage = roundedMask(radius: cornerRadius)
+    view.translatesAutoresizingMaskIntoConstraints = true
+    view.autoresizingMask = [.width, .height]
+    effect.addSubview(view)
+    return effect
+}
+
+private func roundedMask(radius: CGFloat) -> NSImage {
+    let edge = radius * 2 + 1
+    let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
+        NSColor.black.setFill()
+        NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+        return true
+    }
+    image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+    image.resizingMode = .stretch
+    return image
+}
+
+func screenWithMouse() -> NSScreen? {
     let mouse = NSEvent.mouseLocation
     return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
 }
 
 // MARK: - Spotlight-style input panel
+
+enum InputMode {
+    case capture    // jot into inbox
+    case interrupt  // something cut in: push current, start new
+}
 
 final class InputPanelController: NSObject, NSWindowDelegate {
     private let store: Store
@@ -43,7 +99,9 @@ final class InputPanelController: NSObject, NSWindowDelegate {
 
     func show(mode: InputMode) {
         close()
-        let p = makeFloatingPanel()
+        // Explicitly summoned by hotkey, so allowed over full-screen apps too.
+        let p = makeFloatingPanel(overFullScreen: true)
+        p.level = .modalPanel
         p.isMovableByWindowBackground = true
         let view = InputView(
             mode: mode,
@@ -51,9 +109,12 @@ final class InputPanelController: NSObject, NSWindowDelegate {
             onSubmit: { [weak self] main, note in self?.submit(mode: mode, main: main, note: note) },
             onCancel: { [weak self] in self?.close() }
         )
-        let host = NSHostingView(rootView: view)
-        p.contentView = host
+        let host = FirstMouseHostingView(rootView: view)
         let size = host.fittingSize
+        host.frame = NSRect(origin: .zero, size: size)
+        let container = makeBlurContainer(host, cornerRadius: 14)
+        container.frame = host.frame
+        p.contentView = container
         p.setContentSize(size)
         if let vf = screenWithMouse()?.visibleFrame {
             p.setFrameOrigin(NSPoint(x: vf.midX - size.width / 2,
@@ -137,7 +198,6 @@ struct InputView: View {
         }
         .padding(18)
         .frame(width: 520, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.regularMaterial))
         .onExitCommand(perform: onCancel)
         .onAppear { DispatchQueue.main.async { focus = .main } }
     }
@@ -148,60 +208,5 @@ struct InputView: View {
             return
         }
         onSubmit(main, note)
-    }
-}
-
-// MARK: - HUD toast (top-right, never steals focus)
-
-final class HUD {
-    private var panel: NSPanel?
-    private var hideWork: DispatchWorkItem?
-
-    func show(_ title: String, _ detail: String? = nil, seconds: Double = 8) {
-        hide()
-        let p = makeFloatingPanel()
-        p.level = .statusBar
-        let host = NSHostingView(rootView: HUDView(title: title, detail: detail) { [weak self] in self?.hide() })
-        p.contentView = host
-        let size = host.fittingSize
-        p.setContentSize(size)
-        if let vf = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
-            p.setFrameOrigin(NSPoint(x: vf.maxX - size.width - 16, y: vf.maxY - size.height - 12))
-        }
-        p.orderFrontRegardless()
-        panel = p
-        let work = DispatchWorkItem { [weak self] in self?.hide() }
-        hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
-    }
-
-    func hide() {
-        hideWork?.cancel()
-        hideWork = nil
-        panel?.orderOut(nil)
-        panel = nil
-    }
-}
-
-private struct HUDView: View {
-    let title: String
-    let detail: String?
-    let onClose: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
-            if let detail {
-                Text(detail)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(14)
-        .frame(width: 320, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.regularMaterial))
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onClose)
     }
 }

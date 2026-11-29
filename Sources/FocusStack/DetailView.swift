@@ -1,7 +1,7 @@
 import SwiftUI
 import ServiceManagement
 
-struct PopoverActions {
+struct DetailActions {
     var complete: () -> Void
     var putBack: () -> Void
     var interrupt: () -> Void
@@ -15,9 +15,9 @@ private extension Text {
     }
 }
 
-struct PopoverView: View {
+struct DetailView: View {
     @ObservedObject var store: Store
-    let actions: PopoverActions
+    let actions: DetailActions
 
     @State private var triaging = false
     @State private var newTitle = ""
@@ -45,7 +45,6 @@ struct PopoverView: View {
             Divider()
             footer
         }
-        .frame(width: 380)
     }
 
     // MARK: Now

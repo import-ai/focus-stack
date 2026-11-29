@@ -1,15 +1,11 @@
 import AppKit
-import SwiftUI
-import Combine
 import Carbon
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let store = Store()
-    private var statusItem: NSStatusItem!
-    private let popover = NSPopover()
+    let model = WidgetModel()
+    private var widget: WidgetController!
     private var inputPanel: InputPanelController!
-    private let hud = HUD()
-    private var cancellables = Set<AnyCancellable>()
     private var tick: Timer?
 
     // Gentle-nudge bookkeeping (in-memory only).
@@ -19,44 +15,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var nudgedLongFocusFor: UUID?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.target = self
-        statusItem.button?.action = #selector(togglePopover)
+        inputPanel = InputPanelController(store: store)
+        inputPanel.onCaptured = { [weak self] in self?.model.show("📥 已记下", nil, seconds: 1.5) }
 
-        let actions = PopoverActions(
+        let actions = DetailActions(
             complete: { [weak self] in self?.complete() },
             putBack: { [weak self] in self?.putBack() },
-            interrupt: { [weak self] in
-                self?.popover.performClose(nil)
-                self?.inputPanel.show(mode: .interrupt)
-            },
+            interrupt: { [weak self] in self?.inputPanel.show(mode: .interrupt) },
             openDataFolder: { [weak self] in
                 guard let self else { return }
                 NSWorkspace.shared.open(self.store.directory)
             },
             quit: { NSApp.terminate(nil) }
         )
-        let host = NSHostingController(rootView: PopoverView(store: store, actions: actions))
-        host.sizingOptions = [.preferredContentSize]
-        popover.contentViewController = host
-        popover.behavior = .transient
-
-        inputPanel = InputPanelController(store: store)
-        inputPanel.onCaptured = { [weak self] in self?.hud.show("📥 已记下", nil, seconds: 1.2) }
-
-        // @Published fires on willSet; hop to the next runloop to read the new value.
-        store.$state
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.refreshTitle() }
-            .store(in: &cancellables)
+        widget = WidgetController(store: store, model: model, actions: actions)
+        widget.show()
+        if ProcessInfo.processInfo.environment["FOCUSSTACK_EXPANDED"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.model.expanded = true }
+        }
 
         tick = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
-            self?.refreshTitle()
             self?.checkNudges()
         }
 
         registerHotKeys()
-        refreshTitle()
     }
 
     // MARK: Hotkeys
@@ -74,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.complete()
         }) { failed.append("⌥⇧↩") }
         if !failed.isEmpty {
-            hud.show("快捷键注册失败", "\(failed.joined(separator: "、")) 可能被其他应用占用了。")
+            model.show("快捷键注册失败", "\(failed.joined(separator: "、")) 可能被其他应用占用了。", seconds: 15)
         }
     }
 
@@ -93,52 +75,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showResume(_ frame: Frame?, finished: String?) {
         if let frame, let t = store.task(frame.taskID) {
-            hud.show("↩︎ 回到：\(t.title)", frame.note.map { "上次停在：\($0)" } ?? "（当时没留笔记）", seconds: 10)
+            model.show("↩︎ 回到：\(t.title)", frame.note.map { "上次停在：\($0)" } ?? "（当时没留笔记）", seconds: 10)
         } else if let finished {
-            hud.show("✓ 完成：\(finished)", "栈清空了。休息一下，或者从今天里挑一件。")
+            model.show("✓ 完成：\(finished)", "栈清空了。休息一下，或者从今天里挑一件。")
         }
     }
 
-    @objc private func togglePopover() {
-        guard let button = statusItem.button else { return }
-        if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
-        }
-    }
-
-    // MARK: Menu bar title & nudges
-
-    private func refreshTitle() {
-        guard let button = statusItem.button else { return }
-        if let f = store.current, let t = store.task(f.taskID) {
-            let name = t.title.count > 16 ? String(t.title.prefix(15)) + "…" : t.title
-            var s = "▶ \(name) · \(formatDuration(store.elapsed(f)))"
-            let depth = store.state.stack.count - 1
-            if depth > 0 { s += "  ⏸\(depth)" }
-            button.title = s
-        } else {
-            let n = store.inbox.count
-            button.title = n > 0 ? "○ 选一件开始  📥\(n)" : "○ 选一件开始"
-        }
-    }
+    // MARK: Nudges
 
     private func checkNudges() {
         let now = Date()
         if let f = store.current {
             if store.elapsed(f, at: now) > Self.longFocusNudgeAfter, nudgedLongFocusFor != f.taskID {
                 nudgedLongFocusFor = f.taskID
-                hud.show("已经专注 45 分钟了", "站起来喝口水？回来继续也行。")
+                model.show("已经专注 45 分钟了", "站起来喝口水？回来继续也行。")
             }
         } else if let idle = store.state.idleSince,
                   now.timeIntervalSince(idle) > Self.idleNudgeAfter,
                   nudgedIdleSince != idle,
                   !store.today.isEmpty {
             nudgedIdleSince = idle
-            hud.show("现在没有在做的事", "从「今天」里挑一件开始？点一下菜单栏。")
+            model.show("现在没有在做的事", "点上面展开，从「今天」里挑一件开始？")
         }
     }
 }
