@@ -29,3 +29,7 @@
 
 调试用环境变量：`FOCUSSTACK_DATA_DIR`（换数据目录）、`FOCUSSTACK_EXPANDED=1`（启动即展开）、
 `FOCUSSTACK_SNAPSHOT_DIR`（把折叠/展开两种状态截图到该目录后退出）。
+
+## License
+
+[Apache-2.0](LICENSE)
