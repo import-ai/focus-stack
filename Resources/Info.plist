@@ -5,7 +5,7 @@
     <key>CFBundleExecutable</key>
     <string>FocusStack</string>
     <key>CFBundleIdentifier</key>
-    <string>local.focusstack</string>
+    <string>pro.omnibox.focus-stack</string>
     <key>CFBundleName</key>
     <string>FocusStack</string>
     <key>CFBundleDisplayName</key>

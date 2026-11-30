@@ -27,6 +27,16 @@
 
 数据在 `~/Library/Application Support/FocusStack/state.json`。
 
+## 发布
+
+CI（`.github/workflows/build.yml`）在 PR / main 上构建 Universal 的未签名 dmg 作为 artifact；
+推 `v*` tag（须与 `Resources/Info.plist` 的 `CFBundleShortVersionString` 一致）时用组织的
+Developer ID 签名、公证、staple，并发布到 GitHub Release：
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
 调试用环境变量：`FOCUSSTACK_DATA_DIR`（换数据目录）、`FOCUSSTACK_EXPANDED=1`（启动即展开）、
 `FOCUSSTACK_SNAPSHOT_DIR`（把折叠/展开两种状态截图到该目录后退出）。
 
